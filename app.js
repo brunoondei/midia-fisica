@@ -14,6 +14,9 @@ const S = {
   busca: '',
   limite: 120,
   statsCat: 'todas',
+  tamanho: localStorage.getItem('mf_tam') || 'grande',
+  omdbKey: localStorage.getItem('mf_omdb') || CFG.OMDB_KEY || '',
+  imdbRodando: false,
   nomePt: localStorage.getItem('mf_nome') !== 'original',
   enriquecendo: false, enrFeitos: 0, enrTotal: 0,
 };
@@ -215,9 +218,57 @@ function atualizaBanner() {
   } else { el.className = 'hidden'; el.innerHTML = ''; }
 }
 
+// ---------- notas do IMDb (OMDb) ----------
+function formOmdb() {
+  const pend = S.titulos.filter(t => t.imdb_id && t.nota_imdb == null).length;
+  modal(`<h2>Notas do IMDb</h2><p style="color:var(--tx2);line-height:1.5">As notas do IMDb vêm do OMDb, um serviço gratuito que libera 1.000 consultas por dia. Cole aqui a chave que chegou no seu e-mail. O app vai buscando as notas aos poucos e continua no dia seguinte se passar do limite.</p>
+    <form id="fo"><div class="field"><label>Chave do OMDb</label><input name="k" value="${esc(S.omdbKey)}" placeholder="ex.: a1b2c3d4" autocomplete="off"></div>
+    <div class="note">${pend} títulos ainda sem nota do IMDb.</div>
+    <div class="sheetactions"><div class="r"><button type="button" class="btn" id="cancel">Fechar</button><button class="btn primary">Salvar e buscar</button></div></div></form>`, m => {
+    m.querySelector('#cancel').onclick = fechaModal;
+    m.querySelector('#fo').onsubmit = e => {
+      e.preventDefault();
+      S.omdbKey = new FormData(e.target).get('k').trim();
+      localStorage.setItem('mf_omdb', S.omdbKey); localStorage.removeItem('mf_omdb_esgotado');
+      fechaModal(); toast('Buscando notas do IMDb...'); rodaImdb();
+    };
+  });
+}
+async function rodaImdb() {
+  if (!S.omdbKey || S.imdbRodando) return;
+  const hoje = new Date().toISOString().slice(0, 10);
+  if (localStorage.getItem('mf_omdb_esgotado') === hoje) return;
+  const fila = S.titulos.filter(t => t.imdb_id && t.nota_imdb == null);
+  if (!fila.length) return;
+  S.imdbRodando = true;
+  let i = 0, feitos = 0, parar = false;
+  const trab = async () => {
+    while (i < fila.length && !parar) {
+      const t = fila[i++];
+      try {
+        const r = await fetch(`https://www.omdbapi.com/?apikey=${encodeURIComponent(S.omdbKey)}&i=${t.imdb_id}`);
+        const d = await r.json();
+        if (d.Response === 'False') {
+          if (/limit/i.test(d.Error || '')) { parar = true; localStorage.setItem('mf_omdb_esgotado', hoje); break; }
+          if (/invalid api key/i.test(d.Error || '')) { parar = true; toast('A chave do OMDb não foi aceita. Confira no menu ⋯'); break; }
+          await salva('titulos', t.id, { nota_imdb: 0 }); continue;
+        }
+        const n = parseFloat(d.imdbRating);
+        await salva('titulos', t.id, { nota_imdb: isNaN(n) ? 0 : n });
+        feitos++;
+      } catch (e) { console.warn('OMDb', e); parar = true; }
+    }
+  };
+  await Promise.all([trab(), trab(), trab()]);
+  S.imdbRodando = false;
+  if (feitos) { toast(`${feitos} notas do IMDb atualizadas`); render(); }
+}
+
 // ---------- importação ----------
-async function importa(onProg) {
-  const r = await fetch('migracao.json'); const d = await r.json();
+async function importa(onProg, arquivo) {
+  let d;
+  if (arquivo) d = JSON.parse(await arquivo.text());
+  else { const r = await fetch('migracao.json'); if (!r.ok) throw new Error('SEM_ARQUIVO'); d = await r.json(); }
   const boxId = new Map();
   const boxes = d.boxes.map(b => { const id = uid(); boxId.set(b.nome, id); return { id, nome: b.nome, a_confirmar: !!b.a_confirmar }; });
   const titulos = [], copias = [];
@@ -254,7 +305,7 @@ function rota() {
   const [p, id] = h.split('/');
   return { p, id: id ? decodeURIComponent(id) : null };
 }
-window.addEventListener('hashchange', () => { S.limite = 120; render(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { S.limite = S.tamanho === 'pequeno' ? 360 : S.tamanho === 'medio' ? 200 : 120; render(); window.scrollTo(0, 0); });
 
 // ---------- telas ----------
 function telaLogin(msg = '') {
@@ -278,25 +329,35 @@ function telaImportar() {
     <div class="logo">Mídia <span>Física</span></div>
     <p>Seu banco está vazio. Vamos trazer a coleção que veio do CLZ: 1.525 discos, organizados em títulos, cópias e boxes.</p>
     <button class="btn primary" id="imp" style="width:100%">Importar minha coleção</button>
+    <input type="file" id="arq" accept=".json,application/json" class="hidden">
     <div class="progress hidden" id="pb"><div></div></div><div class="err" id="impmsg" style="color:var(--tx2)"></div></div></div>`;
-  document.getElementById('imp').onclick = async e => {
-    e.target.disabled = true;
+  const roda = async (btn, arquivo) => {
+    btn.disabled = true;
     const pb = document.getElementById('pb'); pb.classList.remove('hidden');
     const msg = document.getElementById('impmsg'); msg.textContent = 'Subindo os discos...';
     try {
-      await importa(p => { pb.firstElementChild.style.width = Math.round(p * 100) + '%'; });
+      await importa(p => { pb.firstElementChild.style.width = Math.round(p * 100) + '%'; }, arquivo);
       msg.textContent = 'Pronto! Abrindo a coleção...';
       await carregaTudo(); render(); rodaEnriquecimento();
     } catch (err) {
+      btn.disabled = false; pb.classList.add('hidden');
+      if (err.message === 'SEM_ARQUIVO') {
+        msg.style.color = 'var(--tx2)'; msg.textContent = 'O arquivo da coleção não está no site. Escolha o migracao.json no seu computador.';
+        btn.textContent = 'Escolher o arquivo migracao.json';
+        btn.onclick = () => document.getElementById('arq').click();
+        return;
+      }
       msg.style.color = '#f08a86'; msg.textContent = 'Deu erro na importação: ' + (err.message || err) + '. Me manda um print disso.';
-      e.target.disabled = false;
     }
   };
+  const btn = document.getElementById('imp');
+  btn.onclick = () => roda(btn);
+  document.getElementById('arq').onchange = e => { if (e.target.files[0]) roda(btn, e.target.files[0]); };
 }
 
 function shell(conteudo, aba) {
   const n = c => S.titulos.filter(t => t.categoria === c).length;
-  const abas = [['filmes', 'Filmes', n('filme')], ['series', 'Séries', n('serie')], ['musicais', 'Musicais', n('musical')], ['boxes', 'Boxes', S.boxes.length], ['numeros', 'Números', '']];
+  const abas = [['filmes', 'Filmes', n('filme')], ['series', 'Séries', n('serie')], ['musicais', 'Musicais', n('musical')], ['boxes', 'Boxes', S.boxes.length], ['numeros', 'Números', ''], ['watchlist', 'Watchlist', S.titulos.filter(t => t.watchlist_em).length]];
   return `<header class="top"><div class="toprow">
     <a class="logo" href="#/filmes">Mídia <span>Física</span></a>
     <div class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -315,6 +376,7 @@ function render() {
   else if (p === 'box' && id) html = shell(paginaBox(id), 'boxes');
   else if (p === 'boxes') html = shell(listaBoxes(), 'boxes');
   else if (p === 'numeros') html = shell(numeros(), 'numeros');
+  else if (p === 'watchlist') html = shell(watchlist(), 'watchlist');
   else html = shell(listaTitulos(CATS[p] || 'filme'), CATS[p] ? p : 'filmes');
   $app.innerHTML = html;
   atualizaBanner();
@@ -354,6 +416,9 @@ function filtra(cat) {
     ano: (a, b) => (a.ano || 9999) - (b.ano || 9999) || chave(a).localeCompare(chave(b), 'pt'),
     anodesc: (a, b) => (b.ano || 0) - (a.ano || 0) || chave(a).localeCompare(chave(b), 'pt'),
     recentes: (a, b) => ad(b) - ad(a),
+    duracao: (a, b) => (a.duracao || 9999) - (b.duracao || 9999) || chave(a).localeCompare(chave(b), 'pt'),
+    imdb: (a, b) => (b.nota_imdb || -1) - (a.nota_imdb || -1) || chave(a).localeCompare(chave(b), 'pt'),
+    watch: (a, b) => (Date.parse(b.watchlist_em) || 0) - (Date.parse(a.watchlist_em) || 0),
     nota: (a, b) => (b.nota_pessoal || 0) - (a.nota_pessoal || 0) || chave(a).localeCompare(chave(b), 'pt'),
   }[f.ordem];
   return l.sort(ord);
@@ -367,10 +432,11 @@ function cardTitulo(t) {
   const cs = S.copiasPor.get(t.id) || [];
   const fmts = [...new Set(cs.map(c => c.formato))].sort((a, b) => fmtOrdem[a] - fmtOrdem[b]);
   const n = nomeDe(t);
-  return `<a class="card" href="#/t/${t.id}"><div class="poster">${t.poster_url ? `<img loading="lazy" src="${esc(t.poster_url)}" alt="">` : `<div class="ph">${esc(n)}</div>`}
+  return `<a class="card" href="#/t/${t.id}" title="${esc(n)}${t.ano ? ` (${t.ano})` : ''}"><div class="poster">${t.poster_url ? `<img loading="lazy" src="${esc(t.poster_url)}" alt="">` : `<div class="ph">${esc(n)}</div>`}
     <div class="badges">${fmts.map(f => `<span class="fmt ${fmtClasse(f)}">${fmtCurto(f)}</span>`).join('')}</div>
     ${t.quero_upgrade ? '<span class="flag" title="Quero upgrade">⬆</span>' : t.a_confirmar ? '<span class="flag" title="A confirmar">?</span>' : ''}</div>
-    <div class="t">${esc(n)}</div><div class="y">${t.ano || ''}${cs.length > 1 ? ` · ${cs.length} cópias` : ''}</div></a>`;
+    ${t.watchlist_em ? '<span class="wl" title="Na watchlist">◉</span>' : ''}
+    <div class="t">${esc(n)}</div><div class="y">${t.ano || ''}${S.filtros.ordem === 'duracao' && t.duracao ? ` · ${t.duracao} min` : ''}${S.filtros.ordem === 'imdb' && t.nota_imdb ? ` · IMDb ${String(t.nota_imdb).replace('.', ',')}` : ''}${cs.length > 1 ? ` · ${cs.length} cópias` : ''}</div></a>`;
 }
 function listaTitulos(cat) {
   const f = S.filtros;
@@ -388,10 +454,11 @@ function listaTitulos(cat) {
     ${sel('genero', 'Gênero', opcoes(cat, 'generos'))}
     <span class="opt">${seg('onde', [['todas', 'Tudo'], ['pasta', 'Pasta'], ['caixa', 'Caixa']])}</span>
     ${chip('multi', 'Várias cópias')}${chip('upgrade', '⬆ Quero upgrade')}${chip('confirmar', '? A confirmar')}
-    <select class="sel" data-fs="ordem">${[['titulo', 'A–Z'], ['ano', 'Mais antigos'], ['anodesc', 'Mais novos'], ['recentes', 'Adicionados recentemente'], ['nota', 'Minha nota']].map(([v, l]) => `<option value="${v}" ${f.ordem === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <select class="sel" data-fs="ordem">${[['titulo', 'A–Z'], ['ano', 'Mais antigos'], ['anodesc', 'Mais novos'], ['recentes', 'Adicionados recentemente'], ['duracao', 'Duração (mais curtos)'], ['imdb', 'Nota IMDb (maiores)'], ['nota', 'Minha nota']].map(([v, l]) => `<option value="${v}" ${f.ordem === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     ${f.pessoa ? `<span class="activefilter">${esc(f.pessoa)}<button data-act="limpapessoa">×</button></span>` : ''}
+    <div class="seg">${[['grande', 'Grande'], ['medio', 'Médio'], ['pequeno', 'Pequeno']].map(([v, l]) => `<button data-act="tam" data-v="${v}" class="${S.tamanho === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     <span class="count">${lista.length} ${lista.length === 1 ? 'título' : 'títulos'}</span></div>
-    ${lista.length ? `<div class="grid">${lista.slice(0, S.limite).map(cardTitulo).join('')}</div>` : '<div class="empty">Nada por aqui com esses filtros.</div>'}
+    ${lista.length ? `<div class="grid ${S.tamanho}">${lista.slice(0, S.limite).map(cardTitulo).join('')}</div>` : '<div class="empty">Nada por aqui com esses filtros.</div>'}
     ${lista.length > S.limite ? `<div class="more"><button class="btn" data-act="mais">Mostrar mais (${lista.length - S.limite})</button></div>` : ''}`;
 }
 
@@ -408,20 +475,21 @@ function fichaTitulo(id) {
     return `<div class="copy">${b ? `<a href="#/box/${b.id}">${b.capa_url ? `<img class="boxthumb" src="${esc(b.capa_url)}" alt="">` : `<div class="boxthumb" style="display:flex;align-items:center;justify-content:center;font-size:22px">▣</div>`}</a>` : ''}
       <div class="body"><div class="l1"><span class="fmt ${fmtClasse(c.formato)}">${esc(c.formato)}</span>${c.versao ? `<b>${esc(c.versao)}</b>` : '<span style="color:var(--tx2)">Edição simples</span>'}<span class="where ${c.na_pasta ? 'pasta' : ''}">${c.na_pasta ? 'Na pasta' : 'Na caixa'}</span></div>
       <div class="l2">${b ? `Box <a href="#/box/${b.id}">${esc(b.nome)}</a><br>` : 'Avulso<br>'}${[c.selo, c.distribuidora, c.regiao].filter(Boolean).map(esc).join(' · ')}${c.data_compra ? `${c.selo || c.distribuidora || c.regiao ? '<br>' : ''}Comprado em ${new Date(c.data_compra + 'T12:00').toLocaleDateString('pt-BR')}` : ''}${c.notas ? `<br><i>${esc(c.notas)}</i>` : ''}</div></div>
-      <button class="edit" data-act="editcopia" data-id="${c.id}" aria-label="Editar cópia">✎</button></div>`;
+      <button class="edit" data-act="editcopia" data-id="${c.id}">✎ Editar</button></div>`;
   };
   const stars = Array.from({ length: 10 }, (_, i) => `<button data-act="nota" data-v="${i + 1}" class="${(t.nota_pessoal || 0) > i ? 'on' : ''}">★</button>`).join('');
   return `<div class="hero">${t.poster_url ? `<div class="bgimg" style="background-image:url('${esc(t.poster_url)}')"></div>` : ''}
     <div class="in"><div class="poster">${t.poster_url ? `<img src="${esc(t.poster_url)}" alt="">` : `<div class="ph">${esc(n)}</div>`}</div>
     <div style="flex:1;min-width:0"><span class="pill">${CAT_LABEL[t.categoria]}</span>
       <h1>${esc(n)}</h1>${sub ? `<div class="orig">${esc(sub)}</div>` : ''}
-      <div class="meta">${t.ano ? `<span>${t.ano}</span>` : ''}${t.duracao ? `<span>${t.duracao} min</span>` : ''}
+      <div class="meta">${t.ano ? `<span>${t.ano}</span>` : ''}${t.duracao ? `<span>${t.duracao} min</span>` : ''}${t.nota_imdb ? `<span>IMDb ${String(t.nota_imdb).replace('.', ',')}</span>` : ''}${t.tmdb_tipo === 'movie' && t.tmdb_id > 0 ? `<a href="https://letterboxd.com/tmdb/${t.tmdb_id}" target="_blank" rel="noopener" style="color:var(--acc2)">Letterboxd ↗</a>` : ''}
         ${(t.diretores || []).length ? `<span>${t.tmdb_tipo === 'tv' ? 'Criação' : 'Direção'}: ${t.diretores.map(p => `<a href="#/${aba}" data-pessoa="${esc(p.nome)}" style="color:var(--tx)">${esc(p.nome)}</a>`).join(', ')}</span>` : ''}</div>
       <div class="meta">${(t.paises || []).map(p => `<a class="pill" href="#/${aba}" data-fpais="${esc(p)}">${esc(p)}</a>`).join('')}${(t.generos || []).map(g => `<a class="pill" href="#/${aba}" data-fgenero="${esc(g)}">${esc(g)}</a>`).join('')}</div>
       ${t.sinopse ? `<p class="sinopse">${esc(t.sinopse)}</p>` : ''}
       <div class="meta" style="align-items:center">Minha nota <span class="stars">${stars}</span>${t.nota_pessoal ? `<span>${t.nota_pessoal}/10</span>` : ''}</div>
       <div class="actions">
         <button class="btn ${t.quero_upgrade ? 'primary' : ''}" data-act="upgrade">⬆ ${t.quero_upgrade ? 'Na lista de upgrade' : 'Quero upgrade'}</button>
+        <button class="btn ${t.watchlist_em ? 'primary' : ''}" data-act="watch">${t.watchlist_em ? '◉ Na watchlist' : '+ Watchlist'}</button>
         <button class="btn" data-act="novacopia">+ Cópia</button>
         <button class="btn" data-act="edittitulo">Editar</button>
       </div></div></div></div>
@@ -429,6 +497,20 @@ function fichaTitulo(id) {
     <div class="section"><h2>Na estante · ${cs.length} ${cs.length === 1 ? 'cópia' : 'cópias'}</h2><div class="copies">${cs.map(copia).join('')}</div></div>
     ${(t.elenco || []).length ? `<div class="section"><h2>Elenco</h2><div class="people">${t.elenco.slice(0, 15).map(pessoa).join('')}</div></div>` : ''}
     ${t.notas ? `<div class="section"><h2>Notas</h2><p class="sinopse">${esc(t.notas)}</p></div>` : ''}`;
+}
+
+// watchlist
+function watchlist() {
+  const q = norm(S.busca);
+  let l = S.titulos.filter(t => t.watchlist_em && (!q || norm(nomeDe(t)).includes(q) || norm(t.titulo).includes(q)));
+  const o = S.filtros.ordemWl || 'watch';
+  const ords = { watch: (a, b) => (Date.parse(b.watchlist_em) || 0) - (Date.parse(a.watchlist_em) || 0), titulo: (a, b) => chave(a).localeCompare(chave(b), 'pt'), duracao: (a, b) => (a.duracao || 9999) - (b.duracao || 9999), imdb: (a, b) => (b.nota_imdb || -1) - (a.nota_imdb || -1) };
+  l.sort(ords[o]);
+  const horas = Math.round(l.reduce((s, t) => s + (t.duracao || 0), 0) / 60);
+  return `<div class="filters"><select class="sel" data-fs="ordemWl">${[['watch', 'Adicionados por último'], ['titulo', 'A–Z'], ['duracao', 'Duração (mais curtos)'], ['imdb', 'Nota IMDb (maiores)']].map(([v, n]) => `<option value="${v}" ${o === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <div class="seg">${[['grande', 'Grande'], ['medio', 'Médio'], ['pequeno', 'Pequeno']].map(([v, n]) => `<button data-act="tam" data-v="${v}" class="${S.tamanho === v ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <span class="count">${l.length} ${l.length === 1 ? 'título' : 'títulos'}${horas ? ` · cerca de ${horas} horas de filme` : ''}</span></div>
+    ${l.length ? `<div class="grid ${S.tamanho}">${l.map(cardTitulo).join('')}</div>` : '<div class="empty">Sua watchlist está vazia. Na ficha de qualquer título, toque em "+ Watchlist".</div>'}`;
 }
 
 // boxes
@@ -529,7 +611,7 @@ function formCopia(t, c) {
     <div class="row2"><div class="field"><label>Formato</label><select name="formato">${['DVD', 'Blu-ray', '4K'].map(f => `<option ${c.formato === f ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
     <div class="field"><label>Data de compra</label><input type="date" name="data_compra" value="${esc(c.data_compra || '')}"></div></div>
     <div class="field"><label>Versão</label><input name="versao" value="${esc(c.versao || '')}" placeholder="Ex.: Coppola Restoration, Steelbook, Temporada 2"></div>
-    <div class="field"><label>Box</label><input name="box" list="listaboxes" value="${esc(box)}" placeholder="Deixe vazio se for avulso"><datalist id="listaboxes">${S.boxes.map(b => `<option value="${esc(b.nome)}">`).join('')}</datalist></div>
+    <div class="field"><label>Box ${c.box_id ? `<a href="#/box/${c.box_id}" id="irbox" style="float:right;color:var(--acc2);text-transform:none;letter-spacing:0">editar este box ›</a>` : ''}</label><input name="box" list="listaboxes" value="${esc(box)}" placeholder="Deixe vazio se for avulso"><datalist id="listaboxes">${S.boxes.map(b => `<option value="${esc(b.nome)}">`).join('')}</datalist></div>
     <label class="check"><input type="checkbox" name="na_pasta" ${c.na_pasta ? 'checked' : ''}> Está na pasta (fora da caixa)</label>
     <div class="row2"><div class="field"><label>Selo</label><input name="selo" value="${esc(c.selo || '')}" placeholder="Versátil, Criterion..."></div>
     <div class="field"><label>Distribuidora</label><input name="distribuidora" value="${esc(c.distribuidora || '')}"></div></div>
@@ -538,6 +620,7 @@ function formCopia(t, c) {
     <div class="field"><label>Notas</label><textarea name="notas" rows="2">${esc(c.notas || '')}</textarea></div>
     <div class="sheetactions">${novo ? '' : '<button type="button" class="btn danger" id="delc">Apagar cópia</button>'}<div class="r"><button type="button" class="btn" id="cancel">Cancelar</button><button class="btn primary">Salvar</button></div></div></form>`, m => {
     m.querySelector('#cancel').onclick = fechaModal;
+    m.querySelector('#irbox')?.addEventListener('click', () => { fechaModal(); setTimeout(() => formBox(S.boxById.get(c.box_id)), 80); });
     m.querySelector('#delc')?.addEventListener('click', async () => {
       const resto = (S.copiasPor.get(t.id) || []).length - 1;
       if (!confirm(resto ? 'Apagar esta cópia?' : 'Esta é a única cópia. Apagar a cópia vai apagar também o título da coleção. Continuar?')) return;
@@ -575,10 +658,14 @@ function formTitulo(t) {
     <div class="field"><label>Ano</label><input name="ano" type="number" value="${esc(t.ano || '')}"></div></div>
     <div class="field"><label>Notas</label><textarea name="notas" rows="3">${esc(t.notas || '')}</textarea></div>
     <label class="check"><input type="checkbox" name="a_confirmar" ${t.a_confirmar ? 'checked' : ''}> Marcar como a confirmar</label>
+    <div class="field"><label>Cópias: versão, box e onde está</label>${(S.copiasPor.get(t.id) || []).map(c => { const b = c.box_id ? S.boxById.get(c.box_id) : null; return `<div class="copyrow"><span class="fmt ${fmtClasse(c.formato)}">${esc(c.formato)}</span><span class="cr">${esc(c.versao || 'Edição simples')}<small>${b ? 'Box ' + esc(b.nome) : 'Avulso'} · ${c.na_pasta ? 'pasta' : 'caixa'}</small></span><button type="button" class="btn" data-editc="${c.id}">Editar</button></div>`; }).join('')}
+    <button type="button" class="btn" id="addc" style="width:100%">+ Adicionar cópia</button></div>
     <button type="button" class="btn" id="troca" style="width:100%;margin-top:4px">Trocar correspondência no TMDb</button>
     <div class="sheetactions"><button type="button" class="btn danger" id="delt">Apagar título</button><div class="r"><button type="button" class="btn" id="cancel">Cancelar</button><button class="btn primary">Salvar</button></div></div></form>`, m => {
     m.querySelector('#cancel').onclick = fechaModal;
     m.querySelector('#troca').onclick = () => buscaTmdb('trocar', t);
+    m.querySelector('#addc').onclick = () => formCopia(t);
+    m.querySelectorAll('[data-editc]').forEach(b => b.onclick = () => formCopia(t, S.copias.find(c => c.id === b.dataset.editc)));
     m.querySelector('#delt').onclick = async () => {
       if (!confirm(`Apagar "${nomeDe(t)}" e todas as suas cópias? Não dá para desfazer.`)) return;
       await apaga('titulos', t.id); fechaModal(); location.hash = '#/filmes'; toast('Título apagado');
@@ -684,6 +771,7 @@ function menu() {
   if (document.getElementById('menu')) return document.getElementById('menu').remove();
   const d = document.createElement('div'); d.className = 'menu'; d.id = 'menu';
   d.innerHTML = `<button data-act="nomes">${S.nomePt ? 'Mostrar títulos originais' : 'Mostrar títulos em português'}</button>
+    <button data-act="omdb">Notas do IMDb${S.omdbKey ? ' (configurado)' : ': configurar'}</button>
     <button data-act="backup">Baixar backup da coleção</button><button data-act="sair">Sair</button>`;
   document.body.appendChild(d);
   setTimeout(() => document.addEventListener('click', function f(e) { if (!d.contains(e.target)) { d.remove(); document.removeEventListener('click', f); } }), 0);
@@ -716,6 +804,8 @@ document.addEventListener('click', async e => {
   const a = el.dataset.act;
   if (a === 'filtros') { S.filtrosAbertos = !S.filtrosAbertos; return render(); }
   if (a === 'mais') { S.limite += 240; return render(); }
+  if (a === 'tam') { S.tamanho = el.dataset.v; localStorage.setItem('mf_tam', S.tamanho); S.limite = S.tamanho === 'pequeno' ? 360 : S.tamanho === 'medio' ? 200 : 120; return render(); }
+  if (a === 'omdb') { document.getElementById('menu')?.remove(); return formOmdb(); }
   if (a === 'limpapessoa') { f.pessoa = ''; return render(); }
   if (a === 'menu') return menu();
   if (a === 'nomes') { S.nomePt = !S.nomePt; localStorage.setItem('mf_nome', S.nomePt ? 'pt' : 'original'); document.getElementById('menu')?.remove(); return render(); }
@@ -733,6 +823,7 @@ document.addEventListener('click', async e => {
   if (a === 'nota') { const v = +el.dataset.v; await salva('titulos', t.id, { nota_pessoal: t.nota_pessoal === v ? null : v }); return render(); }
   if (a === 'upgrade') { await salva('titulos', t.id, { quero_upgrade: !t.quero_upgrade }); render(); return toast(t.quero_upgrade ? 'Adicionado à lista de upgrade' : 'Removido da lista de upgrade'); }
   if (a === 'novacopia') return formCopia(t);
+  if (a === 'watch') { await salva('titulos', t.id, { watchlist_em: t.watchlist_em ? null : new Date().toISOString() }); render(); return toast(t.watchlist_em ? 'Adicionado à watchlist' : 'Removido da watchlist'); }
   if (a === 'editcopia') return formCopia(t, S.copias.find(c => c.id === el.dataset.id));
   if (a === 'edittitulo') return formTitulo(t);
   if (a === 'trocatmdb') return buscaTmdb('trocar', t);
@@ -760,7 +851,8 @@ async function inicia() {
   }
   if (!S.titulos.length) return telaImportar();
   render();
-  if (S.titulos.some(t => t.tmdb_id == null)) rodaEnriquecimento();
+  if (S.titulos.some(t => t.tmdb_id == null)) rodaEnriquecimento().then(rodaImdb);
+  else rodaImdb();
 }
 (async () => {
   const { data } = await sb.auth.getSession();

@@ -61,6 +61,19 @@ main{max-width:1400px;margin:0 auto;padding:16px}
 /* grade */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:18px 14px}
 @media(min-width:900px){.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+.grid.medio{grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:14px 10px}
+.grid.pequeno{grid-template-columns:repeat(12,1fr);gap:10px 8px}
+@media(max-width:900px){.grid.pequeno{grid-template-columns:repeat(6,1fr)}}
+@media(max-width:640px){.grid.medio{grid-template-columns:repeat(3,1fr)}.grid.pequeno{grid-template-columns:repeat(4,1fr);gap:8px 6px}}
+.grid.pequeno .t,.grid.pequeno .y{display:none}
+.grid.pequeno .fmt{font-size:8px;padding:2px 3px}.grid.pequeno .badges{left:3px;bottom:3px;gap:2px}
+.grid.medio .t{font-size:12px}.grid.medio .fmt{font-size:9px;padding:2px 4px}
+.grid.pequeno .poster .ph{font-size:10px;padding:4px}
+.wl{position:absolute;left:6px;top:6px;font-size:12px;color:var(--acc);background:rgba(0,0,0,.7);border-radius:4px;padding:1px 5px}
+.grid.pequeno .wl{left:3px;top:3px;font-size:9px;padding:0 3px}
+.copyrow{display:flex;align-items:center;gap:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px}
+.copyrow .cr{flex:1;min-width:0;font-size:14px}.copyrow small{display:block;color:var(--tx3);font-size:12px;margin-top:2px}
+.copyrow .btn{padding:6px 12px}
 .card{display:block;position:relative}
 .poster{aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:var(--bg3);position:relative;box-shadow:0 6px 18px rgba(0,0,0,.35);transition:transform .15s}
 .card:hover .poster{transform:translateY(-3px)}
@@ -97,7 +110,7 @@ a.pill:hover{border-color:var(--acc);color:var(--acc2)}
 .copy .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .copy .l2{color:var(--tx2);font-size:13px;margin-top:6px;line-height:1.5}
 .copy .l2 a{color:var(--acc2)}
-.copy .edit{background:none;border:0;color:var(--tx3);padding:4px}
+.copy .edit{background:var(--bg3);border:1px solid var(--line);border-radius:6px;color:var(--tx2);padding:5px 10px;font-size:13px;white-space:nowrap}
 .copy .edit:hover{color:var(--tx)}
 .where{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--bg3);color:var(--tx2)}
 .where.pasta{background:rgba(232,163,61,.15);color:var(--acc2)}
